@@ -1013,6 +1013,22 @@
       </div>
     </div>
 
+    <div id="dataBox" class="api-box">
+      <div style="flex: 1 1 300px;">
+        <strong style="font-size: 0.92rem;">Penyimpanan Data &amp; API Key <span id="dataStatus" class="badge warn" style="margin-left:6px;">Hanya di browser ini</span></strong>
+        <div class="hint" style="color: var(--text);">Agar data siswa, nilai, kunci jawaban, dan API Key <b>tidak hilang</b> saat aplikasi dibuka di akun Google/profil/browser/komputer lain: hubungkan <b>Berkas Data</b> (simpan di Google Drive/OneDrive/flashdisk). Setiap perubahan tersimpan otomatis ke berkas. Di akun lain cukup klik <b>Buka Berkas Data</b>. Berkas berisi API Key, jangan dibagikan. <span id="dataFileName" style="font-weight:600;"></span></div>
+        <div id="dataNoFileApi" class="hint" style="display:none;">Browser ini tidak mendukung berkas otomatis (gunakan Chrome/Edge di komputer). Gunakan <b>Unduh Cadangan</b> dan <b>Pulihkan dari Cadangan</b>.</div>
+      </div>
+      <div class="api-box-input" style="flex: 1 1 340px;">
+        <button type="button" id="btnFileCreate" class="btn-primary btn-sm" title="Buat berkas data baru yang diperbarui otomatis">Buat Berkas Data</button>
+        <button type="button" id="btnFileOpen" class="btn-secondary btn-sm" title="Pilih berkas data yang sudah ada (misalnya dari Google Drive)">Buka Berkas Data</button>
+        <button type="button" id="btnFileResume" class="btn-warning-outline btn-sm" style="display:none;" title="Izinkan kembali penyimpanan otomatis ke berkas">Aktifkan Sinkron Berkas</button>
+        <button type="button" id="btnBackupDownload" class="btn-secondary btn-sm">Unduh Cadangan</button>
+        <button type="button" id="btnBackupRestore" class="btn-secondary btn-sm">Pulihkan dari Cadangan</button>
+        <input type="file" id="backupFileInput" accept=".json,application/json" style="display:none;">
+      </div>
+    </div>
+
     <!-- LANGKAH 1: DAFTAR SISWA & KONFIGURASI SOAL -->
     <section class="card">
       <div class="card-title">
@@ -1148,6 +1164,13 @@
       <div class="card-title">
         <span><span class="step-num">4</span>Rekapitulasi Nilai Sumatif</span>
         <div class="btn-row" style="margin-top:0;">
+          <label for="nilaiAkhirDecimals" class="hint" style="margin:0;display:inline-flex;align-items:center;gap:6px;" title="Nilai Akhir = ROUND(Total Skor ÷ Skor Maksimal × 100; jumlah desimal)">Pembulatan Nilai Akhir
+            <select id="nilaiAkhirDecimals" style="width:auto;padding:5px 8px;font-size:0.82rem;" aria-label="Pembulatan Nilai Akhir">
+              <option value="0">ROUND bulat (0 desimal)</option>
+              <option value="1">ROUND 1 desimal</option>
+              <option value="2">ROUND 2 desimal</option>
+            </select>
+          </label>
           <button type="button" id="btnExportExcel" class="btn-success btn-sm">Unduh Excel (.xlsx)</button>
           <button type="button" id="btnCopySheets" class="btn-secondary btn-sm">Salin JSON Google Sheets</button>
           <button type="button" id="btnClearResults" class="btn-danger btn-sm">Kosongkan Hasil</button>
@@ -1210,6 +1233,7 @@
     essayMaxByLevel: { mudah: 3, sedang: 4, sulit: 5 },
     essayLevels: ['mudah', 'sedang', 'sedang', 'sulit', 'sulit'],
     sortOrder: 'no',
+    nilaiAkhirDecimals: 0,
     answerKey: '',
     students: [],
     results: {},
@@ -1258,6 +1282,7 @@
     btnSetAllSedang: document.getElementById('btnSetAllSedang'),
     btnSetAllSulit: document.getElementById('btnSetAllSulit'),
     sortOrder: document.getElementById('sortOrder'),
+    nilaiAkhirDecimals: document.getElementById('nilaiAkhirDecimals'),
     xlsxStudentInput: document.getElementById('xlsxStudentInput'),
     pasteStudents: document.getElementById('pasteStudents'),
     btnApplyPaste: document.getElementById('btnApplyPaste'),
@@ -1485,6 +1510,7 @@
     resolvedActiveModel = '';
     try { localStorage.setItem(MODEL_STORAGE, selectedModel); } catch (_) {}
     updateAiStatusBadge();
+    saveState();
   });
 
   el.btnSaveApiKey.addEventListener('click', async () => {
@@ -1497,6 +1523,8 @@
       localStorage.setItem(API_KEY_STORAGE, val);
       localStorage.setItem(MODEL_STORAGE, selectedModel);
     } catch (_) {}
+    state.savedAt = Date.now();
+    saveState();
 
     updateAiStatusBadge();
 
@@ -1651,6 +1679,260 @@
     }
   }
 
+  /* ================= PENYIMPANAN PERMANEN & CADANGAN =================
+     Data (siswa, nilai, kunci) + API Key disimpan di: (1) localStorage, (2) IndexedDB,
+     (3) BERKAS DATA di komputer/Drive yang dipilih guru (otomatis diperbarui tiap perubahan),
+     dan (4) berkas cadangan .json manual. Di akun/profil/browser lain cukup "Buka Berkas Data". */
+  const IDB_NAME = 'koreksi_sumatif_idb';
+  const IDB_STORE = 'kv';
+  const PREV_KEY = 'koreksi_sumatif_state_prev';
+  const FILE_TYPES = [{ description: 'Berkas Data Koreksi Sumatif', accept: { 'application/json': ['.json'] } }];
+  let fileHandle = null;
+  let fileReady = false;
+  let durableTimer = null;
+  let fileWriteChain = Promise.resolve();
+
+  function idbOpen() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error('IndexedDB tidak tersedia'));
+      const r = indexedDB.open(IDB_NAME, 1);
+      r.onupgradeneeded = () => r.result.createObjectStore(IDB_STORE);
+      r.onsuccess = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+    });
+  }
+  async function idbGet(k) {
+    try {
+      const db = await idbOpen();
+      return await new Promise((res, rej) => {
+        const q = db.transaction(IDB_STORE).objectStore(IDB_STORE).get(k);
+        q.onsuccess = () => res(q.result);
+        q.onerror = () => rej(q.error);
+      });
+    } catch (_) { return undefined; }
+  }
+  async function idbSet(k, v) {
+    try {
+      const db = await idbOpen();
+      await new Promise((res, rej) => {
+        const t = db.transaction(IDB_STORE, 'readwrite');
+        t.objectStore(IDB_STORE).put(v, k);
+        t.oncomplete = res;
+        t.onerror = () => rej(t.error);
+      });
+      return true;
+    } catch (_) { return false; }
+  }
+
+  const fileApiSupported = () => !!(window.showSaveFilePicker && window.showOpenFilePicker);
+  const nowLabel = () => new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const VALID_MODELS = ['auto', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'];
+
+  function buildSnapshot() {
+    return {
+      app: 'koreksi-sumatif',
+      version: 1,
+      savedAt: state.savedAt || Date.now(),
+      apiKey: geminiApiKey || '',
+      model: selectedModel,
+      state: state
+    };
+  }
+  function isValidSnapshot(o) {
+    return !!(o && o.app === 'koreksi-sumatif' && o.state && Array.isArray(o.state.students));
+  }
+  function stateIsEmpty() {
+    return !(state.students && state.students.length) && !String(state.answerKey || '').trim();
+  }
+  function localSyncLabel() {
+    return fileReady ? 'Tersimpan Lokal + Berkas' : 'Tersimpan Lokal';
+  }
+
+  function setDataStatus(text, type) {
+    const s = document.getElementById('dataStatus');
+    if (s) { s.textContent = text; s.className = 'badge ' + (type || 'ok'); }
+  }
+  function refreshDataPanel() {
+    const supported = fileApiSupported();
+    const show = (id, on) => { const n = document.getElementById(id); if (n) n.style.display = on ? '' : 'none'; };
+    show('btnFileCreate', supported);
+    show('btnFileOpen', supported);
+    show('btnFileResume', supported && !!fileHandle && !fileReady);
+    show('dataNoFileApi', !supported);
+    const nm = document.getElementById('dataFileName');
+    if (nm) nm.textContent = fileHandle ? 'Berkas: ' + fileHandle.name : (supported ? 'Belum ada berkas data yang dihubungkan' : '');
+    if (!fileHandle) setDataStatus(supported ? 'Hanya di browser ini' : 'Gunakan Unduh Cadangan', 'warn');
+    else if (fileReady) setDataStatus('Berkas data aktif', 'ok');
+    else setDataStatus('Berkas perlu diaktifkan', 'warn');
+    setSyncStatus(localSyncLabel(), 'ok');
+  }
+
+  function applySnapshot(snap) {
+    try { localStorage.setItem(PREV_KEY, JSON.stringify(state)); } catch (_) {}
+    const payload = JSON.parse(JSON.stringify(snap.state));
+    migrateLoadedState(payload);
+    state = { ...state, ...payload };
+    state.savedAt = snap.savedAt || Date.now();
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (_) {}
+    if (snap.apiKey) {
+      geminiApiKey = snap.apiKey;
+      el.geminiApiKeyInput.value = geminiApiKey;
+      try { localStorage.setItem(API_KEY_STORAGE, geminiApiKey); } catch (_) {}
+    }
+    if (snap.model && VALID_MODELS.includes(snap.model)) {
+      selectedModel = snap.model;
+      el.geminiModelSelect.value = selectedModel;
+      try { localStorage.setItem(MODEL_STORAGE, selectedModel); } catch (_) {}
+    }
+    resolvedActiveModel = '';
+    updateAiStatusBadge();
+    syncUIWithState();
+  }
+
+  async function writeFileNow() {
+    if (!fileHandle) return false;
+    try {
+      const w = await fileHandle.createWritable();
+      await w.write(new Blob([JSON.stringify(buildSnapshot())], { type: 'application/json' }));
+      await w.close();
+      fileReady = true;
+      setDataStatus('Berkas tersinkron ' + nowLabel(), 'ok');
+      setSyncStatus(localSyncLabel(), 'ok');
+      return true;
+    } catch (_) {
+      fileReady = false;
+      refreshDataPanel();
+      return false;
+    }
+  }
+
+  function scheduleDurableWrite() {
+    clearTimeout(durableTimer);
+    durableTimer = setTimeout(() => {
+      idbSet('snapshot', buildSnapshot());
+      if (fileHandle && fileReady) fileWriteChain = fileWriteChain.then(writeFileNow).catch(() => {});
+    }, 600);
+  }
+
+  // Baca berkas data lalu samakan: yang terbaru menang (data lama disimpan di PREV_KEY)
+  async function syncWithFile(announce) {
+    if (!fileHandle) return;
+    try {
+      const file = await fileHandle.getFile();
+      const text = (await file.text()).trim();
+      let snap = null;
+      if (text) { try { snap = JSON.parse(text); } catch (_) { snap = null; } }
+      if (text && !isValidSnapshot(snap)) {
+        fileReady = false;
+        refreshDataPanel();
+        showToast('Berkas yang dipilih bukan berkas data aplikasi ini. Pilih berkas .json yang benar.');
+        fileHandle = null;
+        await idbSet('fileHandle', null);
+        refreshDataPanel();
+        return;
+      }
+      fileReady = true;
+      if (snap && (stateIsEmpty() || (snap.savedAt || 0) > (state.savedAt || 0))) {
+        applySnapshot(snap);
+        refreshDataPanel();
+        setDataStatus('Berkas tersinkron ' + nowLabel(), 'ok');
+        if (announce) showToast(`Data dimuat dari berkas: ${state.students.length} siswa${snap.apiKey ? ', API Key dipulihkan' : ''}.`);
+      } else {
+        await writeFileNow();
+        if (announce) showToast('Berkas data terhubung. Setiap perubahan kini tersimpan otomatis ke berkas.');
+      }
+      refreshDataPanel();
+    } catch (err) {
+      fileReady = false;
+      refreshDataPanel();
+      if (announce) showToast('Gagal membaca berkas data: ' + err.message);
+    }
+  }
+
+  async function linkHandle(h) {
+    try {
+      const perm = await h.requestPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') { showToast('Izin menulis berkas ditolak. Data tidak dapat disimpan otomatis ke berkas.'); return; }
+    } catch (_) {}
+    fileHandle = h;
+    await idbSet('fileHandle', h);
+    await syncWithFile(true);
+  }
+
+  async function initFileSync() {
+    // Pemulihan darurat dari IndexedDB bila localStorage kosong
+    const snap = await idbGet('snapshot');
+    if (isValidSnapshot(snap) && snap.state.students.length && stateIsEmpty()) {
+      applySnapshot(snap);
+      showToast(`Data dipulihkan dari penyimpanan cadangan browser (${state.students.length} siswa).`);
+    }
+    if (!geminiApiKey && isValidSnapshot(snap) && snap.apiKey) {
+      geminiApiKey = snap.apiKey;
+      el.geminiApiKeyInput.value = geminiApiKey;
+      try { localStorage.setItem(API_KEY_STORAGE, geminiApiKey); } catch (_) {}
+      updateAiStatusBadge();
+    }
+    if (!fileApiSupported()) { refreshDataPanel(); return; }
+    const h = await idbGet('fileHandle');
+    if (!h) { refreshDataPanel(); return; }
+    fileHandle = h;
+    let perm = 'prompt';
+    try { perm = await h.queryPermission({ mode: 'readwrite' }); } catch (_) {}
+    if (perm === 'granted') await syncWithFile(false);
+    else refreshDataPanel();
+  }
+
+  function downloadBackup() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    const name = `koreksi-sumatif-cadangan-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.json`;
+    const url = URL.createObjectURL(new Blob([JSON.stringify(buildSnapshot(), null, 1)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    showToast('Cadangan diunduh: ' + name + ' (berisi API Key, simpan dengan aman).');
+  }
+
+  function wireDataPanel() {
+    const $ = (id) => document.getElementById(id);
+    $('btnBackupDownload').addEventListener('click', downloadBackup);
+    $('btnBackupRestore').addEventListener('click', () => $('backupFileInput').click());
+    $('backupFileInput').addEventListener('change', async (e) => {
+      const f = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!f) return;
+      try {
+        const snap = JSON.parse(await f.text());
+        if (!isValidSnapshot(snap)) throw new Error('Berkas bukan cadangan aplikasi ini.');
+        applySnapshot(snap);
+        saveState();
+        showToast(`Cadangan dipulihkan: ${state.students.length} siswa${snap.apiKey ? ', API Key dipulihkan' : ''}.`);
+      } catch (err) {
+        showToast('Gagal memulihkan cadangan: ' + err.message);
+      }
+    });
+    $('btnFileCreate').addEventListener('click', async () => {
+      try {
+        const h = await window.showSaveFilePicker({ suggestedName: 'koreksi-sumatif-data.json', types: FILE_TYPES });
+        await linkHandle(h);
+      } catch (err) { if (err.name !== 'AbortError') showToast('Gagal membuat berkas: ' + err.message); }
+    });
+    $('btnFileOpen').addEventListener('click', async () => {
+      try {
+        const [h] = await window.showOpenFilePicker({ types: FILE_TYPES, multiple: false });
+        if (h) await linkHandle(h);
+      } catch (err) { if (err.name !== 'AbortError') showToast('Gagal membuka berkas: ' + err.message); }
+    });
+    $('btnFileResume').addEventListener('click', async () => {
+      if (fileHandle) await linkHandle(fileHandle);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') { clearTimeout(durableTimer); idbSet('snapshot', buildSnapshot()); if (fileHandle && fileReady) fileWriteChain = fileWriteChain.then(writeFileNow).catch(() => {}); }
+    });
+    refreshDataPanel();
+  }
+
   async function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY) ||
@@ -1693,15 +1975,18 @@
     }
 
     syncUIWithState();
+    try { await initFileSync(); } catch (_) {}
   }
 
   function saveState() {
+    state.savedAt = Date.now();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (_) {}
+    scheduleDurableWrite();
 
     if (!capDb) {
-      setSyncStatus('Tersimpan Lokal', 'ok');
+      setSyncStatus(localSyncLabel(), 'ok');
       return;
     }
 
@@ -1730,6 +2015,7 @@
     el.numIsian.value = state.numIsian;
     el.numEssay.value = state.numEssay;
     el.sortOrder.value = state.sortOrder;
+    el.nilaiAkhirDecimals.value = String(getNilaiDecimals());
     el.answerKeyText.value = state.answerKey;
     el.studentCountBadge.textContent = state.students.length + ' Siswa';
     renderEssayDifficultyConfig();
@@ -2480,6 +2766,13 @@
     } else {
       saveState();
     }
+  });
+
+  el.nilaiAkhirDecimals.addEventListener('change', () => {
+    state.nilaiAkhirDecimals = parseInt(el.nilaiAkhirDecimals.value, 10) || 0;
+    saveState();
+    renderRecapTable();
+    showToast(`Nilai Akhir memakai ROUND(Total ÷ Skor Maks × 100; ${state.nilaiAkhirDecimals}).`);
   });
 
   el.sortOrder.addEventListener('change', () => {
@@ -3764,14 +4057,23 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
     for (let i = 0; i < state.numEssay; i++) max += getEssayMaxScore(i);
     return max;
   }
-  // Nilai Akhir = skor perolehan / skor maksimal x 100 (dibulatkan 2 desimal)
+  function getNilaiDecimals() {
+    const d = parseInt(state.nilaiAkhirDecimals, 10);
+    return (d === 1 || d === 2) ? d : 0;
+  }
+  // Nilai Akhir = ROUND(skor perolehan / skor maksimal x 100; desimal) — setara fungsi ROUND Excel (pembulatan ke atas pada .5)
   function computeNilaiAkhir(total) {
     const max = getMaxTotalScore();
     if (!max) return 0;
-    return Math.round((Number(total) || 0) / max * 100 * 100) / 100;
+    const t = Number(total) || 0;
+    const f = Math.pow(10, getNilaiDecimals());
+    if (Number.isInteger(t) && Number.isInteger(max)) {
+      return Math.floor((2 * t * 100 * f + max) / (2 * max)) / f; // aritmetika bilangan bulat: bebas galat pecahan
+    }
+    return Math.round((t / max * 100 + 1e-9) * f) / f;
   }
   function formatNilaiAkhir(v) {
-    return Number(v).toLocaleString('id-ID', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+    return Number(v).toLocaleString('id-ID', { minimumFractionDigits: getNilaiDecimals(), maximumFractionDigits: getNilaiDecimals() });
   }
 
   function renderRecapTable() {
@@ -3791,7 +4093,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
         <th rowspan="2">Skor Isian</th>
         <th rowspan="2">Skor Essay</th>
         <th rowspan="2">Total Skor</th>
-        <th rowspan="2" title="Nilai Akhir = Total Skor ÷ Skor Maksimal × 100">Nilai Akhir</th>
+        <th rowspan="2" title="Nilai Akhir = ROUND(Total Skor ÷ Skor Maksimal × 100; desimal)">Nilai Akhir</th>
       </tr>
       <tr>
     `;
@@ -3860,7 +4162,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
           <td class="sub-total-cell cell-sum-isian">${sumIsian}</td>
           <td class="sub-total-cell cell-sum-essay">${sumEssay}</td>
           <td class="total-cell cell-total">${total}</td>
-          <td class="total-cell cell-nilai-akhir" title="${total} ÷ ${getMaxTotalScore()} × 100">${formatNilaiAkhir(computeNilaiAkhir(total))}</td>
+          <td class="total-cell cell-nilai-akhir" title="ROUND(${total} ÷ ${getMaxTotalScore()} × 100; ${getNilaiDecimals()})">${formatNilaiAkhir(computeNilaiAkhir(total))}</td>
         </tr>
       `;
     }).join('');
@@ -3901,7 +4203,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
       row.querySelector('.cell-sum-essay').textContent = sumEssay;
       row.querySelector('.cell-total').textContent = total;
       const na = row.querySelector('.cell-nilai-akhir');
-      if (na) { na.textContent = formatNilaiAkhir(computeNilaiAkhir(total)); na.title = `${total} ÷ ${getMaxTotalScore()} × 100`; }
+      if (na) { na.textContent = formatNilaiAkhir(computeNilaiAkhir(total)); na.title = `ROUND(${total} ÷ ${getMaxTotalScore()} × 100; ${getNilaiDecimals()})`; }
     }
 
     saveState();
@@ -4100,9 +4402,9 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
         row.getCell(colTotal).value = { formula: `${skorPGRef}+${skorIsianRef}+${skorEssayRef}` };
         // Nilai Akhir = Total Skor / Skor Maksimal x 100
         row.getCell(colNilaiAkhir).value = maxTotalScore > 0
-          ? { formula: `ROUND(${colLetter(colTotal)}${rowNum}/${maxTotalScore}*100,2)` }
+          ? { formula: `ROUND(${colLetter(colTotal)}${rowNum}/${maxTotalScore}*100,${getNilaiDecimals()})` }
           : 0;
-        row.getCell(colNilaiAkhir).numFmt = '0.00';
+        row.getCell(colNilaiAkhir).numFmt = getNilaiDecimals() === 0 ? '0' : (getNilaiDecimals() === 1 ? '0.0' : '0.00');
 
         for (let c = 1; c <= totalCols; c++) {
           const cell = row.getCell(c);
@@ -4230,6 +4532,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
     showToast('Semua hasil koreksi telah dikosongkan.');
   });
 
+  wireDataPanel();
   (async () => {
     await initCapabilities();
     const loggedIn = checkExistingSession();
