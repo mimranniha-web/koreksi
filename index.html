@@ -3650,7 +3650,7 @@ ATURAN EKSTRAKSI KETAT:
       if (!hasAI(p)) { out.push(`${p}: API Key belum diisi`); continue; }
       try {
         const d = await aiFetch(p, p === 'gemini' ? '/models?pageSize=1000' : '/models');
-        const have = (d.models || d.data || []).map(m => (m.name || m.id).replace(/^models\//, ''));
+        const have = (d.models || d.data || []).map(m => String((p === 'gemini' ? m.name : m.id) || '').replace(/^models\//, ''));
         const miss = ids.filter(i => !have.includes(i));
         aiStat[p] = miss.length ? 'model tidak ditemukan' : 'terhubung';
         out.push(`${p}: ${miss.length ? 'tidak ditemukan: ' + miss.join(', ') + '. Tersedia untuk kunci ini: ' + (have.join(', ') || '(daftar kosong)') : 'terhubung (' + ids.join(', ') + ')'}`);
