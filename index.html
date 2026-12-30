@@ -3653,7 +3653,7 @@ ATURAN EKSTRAKSI KETAT:
         const have = (d.models || d.data || []).map(m => (m.name || m.id).replace(/^models\//, ''));
         const miss = ids.filter(i => !have.includes(i));
         aiStat[p] = miss.length ? 'model tidak ditemukan' : 'terhubung';
-        out.push(`${p}: ${miss.length ? 'tidak ditemukan: ' + miss.join(', ') : 'terhubung (' + ids.join(', ') + ')'}`);
+        out.push(`${p}: ${miss.length ? 'tidak ditemukan: ' + miss.join(', ') + '. Tersedia untuk kunci ini: ' + (have.join(', ') || '(daftar kosong)') : 'terhubung (' + ids.join(', ') + ')'}`);
       } catch (e) { aiStat[p] = 'gagal'; out.push(e.message); }
     }
     document.getElementById('aiInfo').textContent = out.join(' | ');
