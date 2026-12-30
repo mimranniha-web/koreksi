@@ -3559,7 +3559,13 @@ ATURAN EKSTRAKSI KETAT:
   function cleanNama(v) {
     const t = String(v || '').replace(/^\s*nama(\s+(siswa|lengkap|peserta))?\s*[:=]\s*/i, '').replace(/^[\s.:_\-]+|[\s:_\-]+$/g, '');
     const judul = /lembar\s*jawab|asesmen|sumatif|semester|tahun\s*(ajaran|pelajaran)|madrasah|ibtidaiyah|\bmin\s*1\b|mata\s*pelajaran|20\d\d/i;
-    return t.length > 60 || judul.test(t) ? '' : t;
+    return t.length > 90 || judul.test(t) ? '' : t;
+  }
+
+  function namaTampil(nama, stu) {
+    const t = cleanNama(nama);
+    if (t && t !== '(Tidak terbaca)') return t;
+    return stu ? stu.namaLengkap + ' (dari No. Absen)' : '(Tidak terbaca)';
   }
 
   function normalizeBaca(item) {
@@ -3829,6 +3835,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
           try {
             const two = parseReadJsonSafe(await callGroq(ai.groqVision, readPrompt(img.name), [img], signal, { jsonMode: true, maxOutputTokens: 4096 }));
             const nm = cleanNama(two.nama_lembar);
+            if (!cleanNama(item.nama_lembar) && two.no != null && String(two.no).trim() !== String(item.no ?? '').trim()) review.push(`No. Absen terbaca berbeda (Gemini: ${item.no ?? '-'}, Qwen: ${two.no})`);
             if (grNorm(nm) !== grNorm(item.nama_lembar || '')) review.push(`nama terbaca berbeda (Gemini: "${item.nama_lembar || '-'}", Qwen: "${nm || '-'}")`);
             const pg2 = grGradeSheet(normalizeBaca(two), pk, cfg).pg;
             const beda = g.pg.map((v, i) => v !== pg2[i] ? i + 1 : 0).filter(Boolean);
@@ -3869,7 +3876,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
 
         if (isConfident && !alreadyHasResult && !review.length) {
           const res = getStudentResult(matchedStudent.uid);
-          res.namaLembar = item.nama_lembar || '(Tidak terbaca)';
+          res.namaLembar = namaTampil(item.nama_lembar, matchedStudent);
           res.edited = {};
           res.baca = baca;
           applyGradeToResult(res, g);
@@ -4273,6 +4280,8 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
     const n = grNorm(nama || '');
     const exact = n ? students.filter(s => grNorm(s.namaLengkap) === n) : [];
     if (exact.length === 1 && (!byNo || byNo.uid === exact[0].uid)) return { student: exact[0], confident: !!aiConfident };
+    // Nama tidak ada/tak terbaca di lembar: tentukan dari No. Absen (harus tunggal)
+    if (!cleanNama(nama).replace('(Tidak terbaca)', '') && byNo && students.filter(s => String(s.no).trim() === String(byNo.no).trim()).length === 1) return { student: byNo, confident: true, dariAbsen: true };
     if (byNo && n && grNameSim(nama, byNo.namaLengkap) >= 0.67) return { student: byNo, confident: !!aiConfident };
     return { student: exact[0] || byNo || null, confident: false };
   }
@@ -4364,8 +4373,8 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
     const res = uid && state.results[uid];
     if (!res) return;
     const v = e.target.textContent.replace(/\s+/g, ' ').trim();
-    if (v && v !== res.namaLembar) { res.namaLembar = v; saveState(); }
-    else e.target.textContent = res.namaLembar;
+    if (v && v !== res.namaLembar && v !== namaTampil(res.namaLembar, state.students.find(x => state.results[x.uid] === res))) { res.namaLembar = v; saveState(); }
+    else e.target.textContent = namaTampil(res.namaLembar, state.students.find(x => state.results[x.uid] === res));
   });
 
   el.pendingList.addEventListener('click', (e) => {
@@ -4387,7 +4396,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
       if (!student) return;
 
       const res = getStudentResult(student.uid);
-      res.namaLembar = p.nama_lembar;
+      res.namaLembar = namaTampil(p.nama_lembar, state.students.find(x => String(x.no) === String(p.no)));
       res.pg = Array.isArray(p.pg) ? [...p.pg] : Array(state.numPG).fill(0);
       res.isian = [...p.isian];
       res.essay = [...p.essay];
@@ -4512,7 +4521,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
         <tr data-row-uid="${escapeHtml(stu.uid)}">
           <td>${escapeHtml(stu.no)}</td>
           <td class="text-left sticky-col">${escapeHtml(stu.namaLengkap)}</td>
-          <td class="text-left"${res.namaLembar ? ` contenteditable="true" data-lembar="${escapeHtml(stu.uid)}" title="Klik untuk membetulkan agar sama dengan lembar"` : ''}>${escapeHtml(res.namaLembar ? cleanNama(res.namaLembar) || '(Tidak terbaca)' : '-')}</td>
+          <td class="text-left"${res.namaLembar ? ` contenteditable="true" data-lembar="${escapeHtml(stu.uid)}" title="Klik untuk membetulkan agar sama dengan lembar"` : ''}>${escapeHtml(res.namaLembar ? namaTampil(res.namaLembar, stu) : '-')}</td>
           ${pgCells}
           ${isianCells}
           ${essayCells}
@@ -4723,7 +4732,7 @@ ${essayKeyBlock.join('\n') || '  (tidak ada)'}`;
 
         row.getCell(colNo).value = isNaN(Number(stu.no)) ? stu.no : Number(stu.no);
         row.getCell(colNamaLengkap).value = stu.namaLengkap;
-        row.getCell(colNamaLembar).value = res.namaLembar ? cleanNama(res.namaLembar) || '(Tidak terbaca)' : '';
+        row.getCell(colNamaLembar).value = res.namaLembar ? namaTampil(res.namaLembar, state.students.find(x => state.results[x.uid] === res)) : '';
 
         for (let i = 0; i < nP; i++) {
           row.getCell(colPGStart + i).value = Number(res.pg[i]) || 0;
