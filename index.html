@@ -2661,6 +2661,10 @@
     const backup = ai.alt === ai.main ? (ai.main === 'gemini' ? 'groq' : 'gemini') : ai.alt; // alternatif sama dengan utama -> pakai penyedia lain
     const order = [...new Set([ai.main, backup])].filter(hasAI);
     if (!order.length) throw new Error('API Key belum diisi. Isi API Key Gemini/Groq (atau URL proxy) di bagian atas halaman.');
+    // Blokir kuota hanya berlaku untuk model yang kehabisan; ganti model = coba lagi
+    for (const [p, m] of [['gemini', gemModel()], ['groq', ai.groqVision]]) {
+      if (block['m_' + p] !== m) { block[p] = 0; block['m_' + p] = m; saveBlock(); }
+    }
     if (options.test) order.forEach(p => { block[p] = 0; });
     const name = { gemini: 'Gemini', groq: 'Groq' };
     const status = options.onStatus || (() => {});
